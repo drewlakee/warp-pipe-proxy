@@ -21,16 +21,20 @@ LAUNCHER = '/usr/local/bin/warp-pipe-proxy'
 BUNDLE = '/usr/local/lib/warp-pipe-proxy'
 BUNDLE_FILES = ('warp-pipe-proxy.sh', 'runtime.sh', 'logging.sh', 'configure.py',
                 'probe.py', 'admin.py', 'activity.py', 'lifecycle.py', 'uninstall_firewall.py',
-                'release.py', 'VERSION', 'dependencies.lock.json', '.managed')
+                'dependencies.py', 'dependencies.lock.json', '.managed')
 OWNED_FILES = (CONFIG, UNIT, LAUNCHER, *(BUNDLE + '/' + name for name in BUNDLE_FILES))
-V2_FILES = tuple(name for name in OWNED_FILES if Path(name).name not in ('release.py', 'VERSION', 'dependencies.lock.json'))
+OBSOLETE_FILES = (BUNDLE + '/VERSION', BUNDLE + '/release.py')
+V2_FILES = tuple(name for name in OWNED_FILES if Path(name).name not in ('dependencies.py', 'dependencies.lock.json'))
+V3_FILES = (*V2_FILES, BUNDLE + '/dependencies.lock.json', *OBSOLETE_FILES)
 LEGACY_FILES = tuple(name for name in V2_FILES if not name.endswith('/uninstall_firewall.py'))
 UNBOUND = '/etc/unbound/unbound.conf.d/warp-pipe-proxy.conf'
 FAIL2BAN = '/etc/fail2ban/jail.d/warp-pipe-proxy.local'
 BBR_FILES = ('/etc/sysctl.d/90-warp-pipe-proxy.conf', '/etc/modules-load.d/warp-pipe-proxy.conf')
 APT_SOURCE = '/etc/apt/sources.list.d/warp-pipe-proxy-sagernet.sources'
 HOST_FILES = (UNBOUND, FAIL2BAN, *BBR_FILES, APT_SOURCE)
-ALL_FILES = (*OWNED_FILES, *HOST_FILES)
+ALL_CORE_FILES = (*OWNED_FILES, *OBSOLETE_FILES)
+ALL_FILES = (*ALL_CORE_FILES, *HOST_FILES)
+MANIFEST_FILES = {1: LEGACY_FILES, 2: V2_FILES, 3: V3_FILES, 4: OWNED_FILES}
 PURGE_MARKER = '/var/lib/warp-pipe-proxy-uninstalling.json'
 LOG_DIRECTORY = '/var/log/warp-pipe-proxy-installer'
 STATE_DIRECTORY = '/var/lib/warp-pipe-proxy'
@@ -133,7 +137,7 @@ class Lifecycle:
         info = bundle.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != self.owner_uid or info.st_mode & 0o022:
             raise ValueError(f'Unsafe managed bundle directory: {bundle}')
-        allowed = set(BUNDLE_FILES) | {'__pycache__'}
+        allowed = {*BUNDLE_FILES, *(Path(name).name for name in OBSOLETE_FILES), '__pycache__'}
         for child in bundle.iterdir():
             if child.name not in allowed:
                 raise ValueError(f'Unknown bundle entry; preserve it and review manually before uninstall: {child}')
@@ -143,7 +147,7 @@ class Lifecycle:
         info = cache.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != self.owner_uid or info.st_mode & 0o022:
             raise ValueError(f'Unsafe Python cache directory: {cache}')
-        modules = '|'.join(re.escape(Path(name).stem) for name in BUNDLE_FILES if name.endswith('.py'))
+        modules = '|'.join(re.escape(Path(name).stem) for name in allowed if name.endswith('.py'))
         pattern = rf'(?:{modules})\.cpython-[0-9]+(?:\.opt-[0-9]+)?\.pyc'
         paths = []
         for path in cache.iterdir():
@@ -156,10 +160,9 @@ class Lifecycle:
     def validate_manifest(self, value, require_core=True):
         files = value.get('files') if isinstance(value, dict) else None
         version = value.get('version') if isinstance(value, dict) else None
-        required = OWNED_FILES if version == 3 else V2_FILES if version == 2 else LEGACY_FILES
-        if (not isinstance(value, dict) or version not in (1, 2, 3) or type(value.get('container')) is not bool
-                or not isinstance(files, dict) or not set(files).issubset(ALL_FILES)
-                or (require_core and not set(required).issubset(files))
+        if (not isinstance(value, dict) or type(version) is not int or version not in MANIFEST_FILES
+                or type(value.get('container')) is not bool or not isinstance(files, dict) or not set(files).issubset(ALL_FILES)
+                or (require_core and not set(MANIFEST_FILES[version]).issubset(files))
                 or not all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h) for h in files.values())):
             raise ValueError('Invalid ownership manifest; reapply the current installer first')
         return value
@@ -188,7 +191,15 @@ class Lifecycle:
         self.read_file(self.root / 'installed', private=True)
         self.bundle_cache()
         previous = self.read_manifest()['files'] if self.present(self.root / 'ownership.json') else {}
-        manifest = {'version': 3, 'container': bool(container), 'files': {
+        # A previous installer may have left release metadata in the managed bundle.
+        obsolete = []
+        for name in OBSOLETE_FILES:
+            path = self.target(name)
+            if self.present(path):
+                if name not in previous or digest(self.read_file(path)) != previous[name]:
+                    raise ValueError(f'Refusing to remove an unowned or modified installer file: {path}')
+                obsolete.append(path)
+        manifest = {'version': 4, 'container': bool(container), 'files': {
             name: digest(self.read_file(self.target(name))) for name in OWNED_FILES}}
         # Shared package files are never recorded; these paths are specific to this project.
         for name in HOST_FILES:
@@ -200,6 +211,8 @@ class Lifecycle:
                 manifest['files'][name] = digest(self.read_file(self.target(name)))
         if apt_source_created:
             manifest['files'][APT_SOURCE] = digest(self.read_file(self.target(APT_SOURCE)))
+        for path in obsolete:
+            path.unlink()
         write_json(self.root / 'ownership.json', manifest)
         self.clear_revocation()
         sync_directory(self.root)
@@ -390,12 +403,12 @@ class Lifecycle:
                 manifest = self.read_manifest()
             else:
                 # No ownership means no permission to remove shared-location files.
-                for name in OWNED_FILES:
+                for name in ALL_CORE_FILES:
                     if self.present(self.target(name)):
                         raise ValueError(f'No ownership manifest for {name}; review the file before uninstall')
                 if not any(self.present(directory) for directory in self.project_directories()):
                     return False
-                manifest = {'version': 3, 'container': False, 'files': {}}
+                manifest = {'version': 4, 'container': False, 'files': {}}
             pending = self.root / 'revocation-pending.json'
             revoked_config = self.present(pending)
             if revoked_config:
@@ -408,7 +421,7 @@ class Lifecycle:
 
         self.verify_owned(manifest, revoked_config=marker['revoked_config'])
         self.bundle_cache()
-        for name in OWNED_FILES:
+        for name in ALL_CORE_FILES:
             if name not in manifest['files'] and self.present(self.target(name)):
                 raise ValueError(f'File is not recorded as owned; review it before uninstall: {name}')
         for name in HOST_FILES:

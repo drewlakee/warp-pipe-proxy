@@ -47,7 +47,7 @@ for instance in "$name" "$other"; do
     done
     lxc exec "$instance" -- cloud-init status --wait
 done
-# The release validation currently covers this guest OS and architecture only.
+# The VM validation currently covers this guest OS and architecture only.
 guest bash -c '. /etc/os-release; [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(dpkg --print-architecture) == amd64 ]]'
 guest env DEBIAN_FRONTEND=noninteractive apt-get --error-on=any update
 guest env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server ufw
@@ -72,7 +72,7 @@ ssh_check
 
 guest mkdir -p /root/project
 tar -cf - warp-pipe-proxy.sh runtime.sh logging.sh configure.py admin.py activity.py probe.py lifecycle.py uninstall_firewall.py \
-    VERSION dependencies.lock.json release.py tests/dependency_inventory.py | guest tar -xf - -C /root/project
+    dependencies.lock.json dependencies.py tests/dependency_inventory.py | guest tar -xf - -C /root/project
 install_proxy() { guest bash /root/project/warp-pipe-proxy.sh install; }
 # A shadowing manual binary must be rejected before APT, logs, backups, or
 # configuration changes. Never replace the real system binary for this test.
@@ -130,8 +130,7 @@ diff "$tmp/preflight-before.json" "$tmp/preflight-after.json"
 guest ufw show added | diff - "$tmp/preflight-rules"
 guest rm /usr/local/bin/sing-box
 install_proxy
-guest python3 -B /root/project/release.py verify
-[[ $(guest warp-pipe-proxy --version) == 'warp-pipe-proxy 0.1.0' ]]
+guest python3 -B /root/project/dependencies.py verify
 install -d -m 755 artifacts
 guest python3 -B /root/project/tests/dependency_inventory.py --lock /root/project/dependencies.lock.json \
     > artifacts/tested-environment.json
@@ -335,11 +334,11 @@ request phone https://example.com deny
 guest warp-pipe-proxy device-add --device fresh
 export_profile fresh
 request fresh https://example.com
-echo 'PASS: release dependency checks, firewall initialization/preservation, external VLESS, reboot, revocation during outage, rollback, permanent uninstall and fresh reinstall'
+echo 'PASS: dependency checks, firewall initialization/preservation, external VLESS, reboot, revocation during outage, rollback, permanent uninstall and fresh reinstall'
 python3 - <<'PY'
 import json
 from pathlib import Path
 inventory = json.loads(Path('artifacts/tested-environment.json').read_text())
 summary = {key: value for key, value in inventory.items() if key not in ('packages', 'lock')}
-print('RELEASE_DEPENDENCY_INVENTORY=' + json.dumps(summary, sort_keys=True, separators=(',', ':')))
+print('DEPENDENCY_INVENTORY=' + json.dumps(summary, sort_keys=True, separators=(',', ':')))
 PY

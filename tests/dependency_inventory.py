@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the actual Ubuntu VM used by the release integration test."""
+"""Record the actual Ubuntu VM used by the integration test."""
 
 import argparse
 from datetime import datetime, timezone
@@ -86,9 +86,6 @@ def direct_inventory(lock, packages):
 def collect(lock_path):
     lock_bytes = lock_path.read_bytes()
     lock = json.loads(lock_bytes)
-    version = lock_path.with_name('VERSION').read_text().strip()
-    if version != lock['release']:
-        raise ValueError('VERSION and dependency lock disagree')
     os_release = parse_os_release(Path('/etc/os-release').read_text())
     architecture = command_output(['dpkg', '--print-architecture'])
     if (os_release.get('ID'), os_release.get('VERSION_ID'), architecture) != ('ubuntu', '24.04', 'amd64'):
@@ -118,7 +115,6 @@ def collect(lock_path):
         'scope': 'ubuntu-24.04-amd64-vm',
         'captured_at': datetime.now(timezone.utc).isoformat(),
         'captured_after': 'first_install',
-        'release': version,
         'lock_sha256': hashlib.sha256(lock_bytes).hexdigest(),
         'lock': lock,
         'os_release': os_release,
@@ -138,7 +134,7 @@ def main():
     try:
         inventory = collect(args.lock)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-        parser.exit(1, f'Cannot collect release dependency inventory: {error}\n')
+        parser.exit(1, f'Cannot collect dependency inventory: {error}\n')
     print(json.dumps(inventory, indent=2, sort_keys=True))
 
 
