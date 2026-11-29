@@ -4,7 +4,7 @@
 
 Run a personal VLESS Reality proxy on Ubuntu. Traffic goes through your server, so sites see its IP address. The installer configures sing-box and generates the keys.
 
-**Supported environment — Ubuntu 24.04 LTS, `amd64` (x86_64), sing-box `1.14.4`.** The full installation, operation, revocation, removal and fresh installation cycle is exercised in an Ubuntu VM. Other Ubuntu versions and architectures are outside the dependency lock and are rejected during installation. Container mode is available but is not covered by that VM scenario.
+**Supported environment — Ubuntu 24.04 LTS, `amd64` (x86_64), sing-box `1.14.4`.** The full installation, operation, revocation, removal and fresh installation cycle is exercised in an Ubuntu VM. On newer Ubuntu releases, `install` and `check` print a warning and continue checking the pinned package versions. Older releases and other architectures are rejected. Container mode is available but is not covered by that VM scenario.
 
 [Exact dependency versions](dependencies.lock.json)
 
