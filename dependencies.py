@@ -1,4 +1,4 @@
-"""Read release metadata and check the exact supported package versions without writes."""
+"""Read the dependency lock and check the exact supported package versions without writes."""
 
 import argparse
 import json
@@ -18,28 +18,19 @@ DEB_VERSION_PATTERN = r'[0-9][0-9A-Za-z.+:~\-]*'
 GROUPS = ('common', 'host', 'engine')
 
 
-def release_version(base=BASE):
-    version = (Path(base) / 'VERSION').read_text().strip()
-    if not re.fullmatch(VERSION_PATTERN, version):
-        raise ValueError('Invalid project VERSION')
-    return version
-
-
-class Release:
+class DependencyLock:
     def __init__(self, base=BASE, system_root=Path('/'), run=subprocess.run, which=shutil.which):
         self.base = Path(base)
         self.system_root = Path(system_root)
         self.run = run
         self.which = which
-        self.version = release_version(self.base)
         self.lock = json.loads((self.base / 'dependencies.lock.json').read_text())
         self.validate_metadata()
 
     def validate_metadata(self):
         data = self.lock
-        if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1
-                or data.get('release') != self.version):
-            raise ValueError('Invalid dependency lock schema or release version')
+        if not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1:
+            raise ValueError('Invalid dependency lock schema')
         platform = data.get('os')
         if (not isinstance(platform, dict) or set(platform) != {'id', 'version_id'}
                 or not all(isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9.-]*', value)
@@ -90,7 +81,7 @@ class Release:
         for group in GROUPS:
             if name in self.lock['packages'][group]:
                 return f'{name}={self.lock["packages"][group][name]}'
-        raise ValueError(f'Package is not pinned by this release: {name}')
+        raise ValueError(f'Package is not pinned in the dependency lock: {name}')
 
     def platform(self):
         values = {}
@@ -107,7 +98,7 @@ class Release:
             values[key] = parsed[0]
         expected = self.lock['os']
         if values != {'ID': expected['id'], 'VERSION_ID': expected['version_id']}:
-            raise ValueError(f'Release {self.version} supports {expected["id"]} {expected["version_id"]}; '
+            raise ValueError(f'The installer supports {expected["id"]} {expected["version_id"]}; '
                              'this operating system is not in the dependency lock')
         result = self.command(['dpkg', '--print-architecture'])
         architecture = result.stdout.strip()
@@ -194,23 +185,19 @@ class Release:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
-    commands.add_parser('version')
     for action in ('preflight', 'specs', 'verify'):
         commands.add_parser(action).add_argument('--container', action='store_true')
     commands.add_parser('package').add_argument('name')
     args = parser.parse_args()
-    if args.action == 'version':
-        print(release_version())
-        return
-    release = Release()
+    lock = DependencyLock()
     if args.action == 'package':
-        print(release.package(args.name))
+        print(lock.package(args.name))
     elif args.action == 'specs':
-        print('\n'.join(release.specs(args.container)))
+        print('\n'.join(lock.specs(args.container)))
     elif args.action == 'preflight':
-        release.preflight(args.container)
+        lock.preflight(args.container)
     elif args.action == 'verify':
-        release.verify(args.container)
+        lock.verify(args.container)
 
 
 if __name__ == '__main__':

@@ -59,7 +59,7 @@ class LifecycleTests(unittest.TestCase):
             lifecycle.write_json(self.root / name, value)
         for name in ('managed', 'installed'):
             lifecycle.write_private(self.root / name, b'')
-        for name in lifecycle.ALL_FILES:
+        for name in (*lifecycle.OWNED_FILES, *lifecycle.HOST_FILES):
             path = self.manager.target(name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('owned content: ' + name)
@@ -243,11 +243,11 @@ class LifecycleTests(unittest.TestCase):
         original = (self.root / 'credentials.json').read_bytes()
         self.manager.record()
         current = self.manager.read_manifest()
-        self.assertEqual(current['version'], 3)
+        self.assertEqual(current['version'], 4)
         self.assertTrue(set(lifecycle.OWNED_FILES).issubset(current['files']))
         self.assertEqual((self.root / 'credentials.json').read_bytes(), original)
 
-    def test_version_two_installation_without_release_files_can_be_removed(self):
+    def test_version_two_installation_without_dependency_lock_can_be_removed(self):
         manifest = self.manager.read_manifest()
         manifest['version'] = 2
         for name in set(lifecycle.OWNED_FILES) - set(lifecycle.V2_FILES):
@@ -257,9 +257,50 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.manager.uninstall())
         self.assertFalse(self.root.exists())
 
-    def test_current_manifest_requires_release_metadata_and_checker(self):
+    def use_previous_bundle(self):
         manifest = self.manager.read_manifest()
-        for name in ('VERSION', 'dependencies.lock.json', 'release.py'):
+        manifest['version'] = 3
+        checker = lifecycle.BUNDLE + '/dependencies.py'
+        self.manager.target(checker).unlink()
+        del manifest['files'][checker]
+        for name in lifecycle.OBSOLETE_FILES:
+            path = self.manager.target(name)
+            path.write_bytes(b'previous installer file')
+            manifest['files'][name] = lifecycle.digest(path.read_bytes())
+        lifecycle.write_json(self.root / 'ownership.json', manifest)
+
+    def test_previous_bundle_can_be_uninstalled_directly(self):
+        self.use_previous_bundle()
+        self.assertTrue(self.manager.uninstall())
+        self.assertFalse(self.manager.path(lifecycle.BUNDLE).exists())
+
+    def test_reapply_retires_owned_files_and_preserves_existing_state(self):
+        self.use_previous_bundle()
+        state = self.manager.state()
+        self.manager.target(lifecycle.BUNDLE + '/dependencies.py').write_bytes(b'new checker')
+        self.manager.record()
+        self.assertEqual(self.manager.state(), state)
+        self.assertEqual(self.manager.read_manifest()['version'], 4)
+        for name in lifecycle.OBSOLETE_FILES:
+            self.assertFalse(self.manager.target(name).exists())
+        self.assertTrue(self.manager.uninstall())
+        self.assertFalse(self.manager.path(lifecycle.BUNDLE).exists())
+
+    def test_reapply_refuses_modified_or_unowned_previous_file(self):
+        path = self.manager.target(lifecycle.BUNDLE + '/VERSION')
+        path.write_text('unowned')
+        with self.assertRaisesRegex(ValueError, 'unowned or modified'):
+            self.manager.record()
+        self.assertEqual(path.read_text(), 'unowned')
+        self.use_previous_bundle()
+        path.write_text('modified')
+        with self.assertRaisesRegex(ValueError, 'unowned or modified'):
+            self.manager.record()
+        self.assertEqual(path.read_text(), 'modified')
+
+    def test_current_manifest_requires_dependency_lock_and_checker(self):
+        manifest = self.manager.read_manifest()
+        for name in ('dependencies.lock.json', 'dependencies.py'):
             with self.subTest(name=name):
                 path = lifecycle.BUNDLE + '/' + name
                 checksum = manifest['files'].pop(path)

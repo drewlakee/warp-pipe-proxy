@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import release
+import dependencies
 
 
 class FakePackages:
@@ -49,7 +49,7 @@ class FakePackages:
         raise AssertionError(f'Unexpected command, possibly a mutation: {arguments}')
 
 
-class ReleaseTests(unittest.TestCase):
+class DependencyLockTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -59,9 +59,8 @@ class ReleaseTests(unittest.TestCase):
         self.system = self.base / 'system'
         (self.system / 'etc').mkdir(parents=True)
         (self.system / 'etc/os-release').write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
-        (self.project / 'VERSION').write_text('0.1.0\n')
         self.metadata = {
-            'schema': 1, 'release': '0.1.0',
+            'schema': 1,
             'os': {'id': 'ubuntu', 'version_id': '24.04'}, 'architectures': ['amd64'],
             'packages': {
                 'common': {name: '1.0-1' for name in ('curl', 'ca-certificates', 'openssl', 'python3',
@@ -84,7 +83,7 @@ class ReleaseTests(unittest.TestCase):
         (self.project / 'dependencies.lock.json').write_text(json.dumps(self.metadata))
 
     def manager(self):
-        return release.Release(self.project, self.system, self.packages, lambda name: self.chosen_binary)
+        return dependencies.DependencyLock(self.project, self.system, self.packages, lambda name: self.chosen_binary)
 
     def test_exact_specs_and_package_lookup_never_fall_back_to_latest(self):
         manager = self.manager()
@@ -103,7 +102,6 @@ class ReleaseTests(unittest.TestCase):
         changes = [
             lambda data: data.update(schema=True),
             lambda data: data.update(schema=2),
-            lambda data: data.update(release='0.2.0'),
             lambda data: data.update(os={'id': 'ubuntu'}),
             lambda data: data.update(architectures=[]),
             lambda data: data.update(architectures=['amd64', 'amd64']),
@@ -124,13 +122,10 @@ class ReleaseTests(unittest.TestCase):
                     self.manager()
         self.assertFalse(self.packages.calls)
 
-    def test_missing_lock_or_invalid_version_cannot_use_defaults(self):
+    def test_missing_lock_cannot_use_defaults(self):
         (self.project / 'dependencies.lock.json').unlink()
         with self.assertRaises(FileNotFoundError):
             self.manager()
-        (self.project / 'VERSION').write_text('latest\n')
-        with self.assertRaisesRegex(ValueError, 'VERSION'):
-            release.release_version(self.project)
 
     def test_unsupported_platform_or_architecture_refuses_before_package_inspection(self):
         manager = self.manager()
@@ -239,16 +234,11 @@ class ReleaseTests(unittest.TestCase):
         manager = self.manager()
         cases = [('package', ['sing-box'], 'sing-box=1.14.4\n'), ('preflight', [], ''), ('verify', [], '')]
         for action, extra, expected in cases:
-            with self.subTest(action=action), patch.object(release, 'Release', return_value=manager), \
-                    patch.object(sys, 'argv', ['release.py', action, *extra]), \
+            with self.subTest(action=action), patch.object(dependencies, 'DependencyLock', return_value=manager), \
+                    patch.object(sys, 'argv', ['dependencies.py', action, *extra]), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
-                release.main()
+                dependencies.main()
                 self.assertEqual(output.getvalue(), expected)
-        with patch.object(release, 'release_version', return_value='0.1.0'), \
-                patch.object(sys, 'argv', ['release.py', 'version']), \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            release.main()
-            self.assertEqual(output.getvalue(), '0.1.0\n')
 
 
 if __name__ == '__main__':

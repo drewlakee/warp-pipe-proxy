@@ -1,6 +1,5 @@
 {
   "schema": 1,
-  "release": "0.1.0",
   "os": {
     "id": "ubuntu",
     "version_id": "24.04"
@@ -31,6 +30,6 @@
     "source_commit": "79d73658258916eb66791396fecac254171af039",
     "verified_vm_run": "https://github.com/drewlakee/warp-pipe-proxy/actions/runs/45852232159",
     "verified_vm_job": "https://github.com/drewlakee/warp-pipe-proxy/actions/runs/45852232159/job/140021280254",
-    "scope": "Exact direct package versions observed inside the Ubuntu 24.04 amd64 VM. Full guest package inventory is published by release validation; transitive OS dependencies are not pinned by this file."
+    "scope": "Exact direct package versions observed inside the Ubuntu 24.04 amd64 VM. Full guest package inventory is published by the Ubuntu VM workflow; transitive OS dependencies are not pinned by this file."
   }
 }

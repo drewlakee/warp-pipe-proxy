@@ -19,7 +19,6 @@ while (( $# )); do
     case "$1" in
         --container) CONTAINER_MODE=1 ;;
         --help|-h) python3 "$BASE/admin.py" --help; exit 0 ;;
-        --version|-V) exec python3 "$BASE/admin.py" --version ;;
         install|check|status|doctor|activity|logs|client-config|client-profile|client-qr|rotate-keys|device-list|device-add|device-revoke|uninstall)
             if (( MODE_SELECTED )); then echo 'Specify only one command'; exit 2; fi
             MODE=$1
@@ -77,10 +76,10 @@ if [[ $MODE == uninstall ]]; then
     exec python3 "$BASE/lifecycle.py" uninstall
 fi
 # Версию среды и существующий движок проверяем до APT, копий и конфигураций.
-RELEASE_ARGS=()
-if (( CONTAINER_MODE )); then RELEASE_ARGS+=(--container); fi
+DEPENDENCY_ARGS=()
+if (( CONTAINER_MODE )); then DEPENDENCY_ARGS+=(--container); fi
 if [[ $MODE == install ]]; then
-    python3 "$BASE/release.py" preflight "${RELEASE_ARGS[@]}"
+    python3 "$BASE/dependencies.py" preflight "${DEPENDENCY_ARGS[@]}"
 fi
 install -d -m 700 /var/log/warp-pipe-proxy-installer
 RUN=$(date -u +%Y%m%dT%H%M%SZ)-$$
@@ -185,7 +184,7 @@ check_installation_prerequisites() {
     if ! command -v ss >/dev/null; then
         log 'Installing prerequisite iproute2 (ss) before inspecting network listeners'
         local prerequisite
-        prerequisite=$(python3 "$BASE/release.py" package iproute2)
+        prerequisite=$(python3 "$BASE/dependencies.py" package iproute2)
         apt-get update
         apt-get install -y "$prerequisite"
         command -v ss >/dev/null || { log ERROR 'iproute2 installation did not provide ss' >&2; exit 1; }
@@ -238,7 +237,7 @@ install_system_dependencies() {
     apt-get update
     local package_specs
     local packages=()
-    package_specs=$(python3 "$BASE/release.py" specs "${RELEASE_ARGS[@]}")
+    package_specs=$(python3 "$BASE/dependencies.py" specs "${DEPENDENCY_ARGS[@]}")
     mapfile -t packages <<< "$package_specs"
     apt-get install -y "${packages[@]}"
     firewall_backend_check
@@ -248,7 +247,7 @@ install_system_dependencies() {
 # Добавляем подписанный APT-репозиторий только при отсутствии sing-box.
 install_sing_box() {
     local engine_spec
-    engine_spec=$(python3 "$BASE/release.py" package sing-box)
+    engine_spec=$(python3 "$BASE/dependencies.py" package sing-box)
     stage 'Installing sing-box and checking its version'
     if ! command -v sing-box >/dev/null; then
         log 'Installing sing-box stable from the official APT repository'
@@ -495,7 +494,7 @@ run_installation() {
     backup_existing_configuration
     install_system_dependencies
     install_sing_box
-    python3 "$BASE/release.py" verify "${RELEASE_ARGS[@]}"
+    python3 "$BASE/dependencies.py" verify "${DEPENDENCY_ARGS[@]}"
     initialize_settings_and_credentials
     prepare_proxy_configuration
     prepare_dns_and_ssh_protection
@@ -509,7 +508,7 @@ run_installation() {
 
 case "$MODE" in
     check)
-        python3 "$BASE/release.py" verify "${RELEASE_ARGS[@]}"
+        python3 "$BASE/dependencies.py" verify "${DEPENDENCY_ARGS[@]}"
         check_installation
         if [[ -n $CHECK_URL ]]; then
             python3 "$BASE/admin.py" doctor --url "$CHECK_URL"
