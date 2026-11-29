@@ -9,12 +9,14 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 
 
 BASE = Path(__file__).resolve().parent
 VERSION_PATTERN = r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?'
 PACKAGE_PATTERN = r'[a-z0-9][a-z0-9+.-]+'
 DEB_VERSION_PATTERN = r'[0-9][0-9A-Za-z.+:~\-]*'
+UBUNTU_RELEASE_PATTERN = r'[0-9]{2}\.(?:0[1-9]|1[0-2])'
 GROUPS = ('common', 'host', 'engine')
 
 
@@ -97,9 +99,17 @@ class DependencyLock:
                 raise ValueError('Cannot determine operating system from /etc/os-release')
             values[key] = parsed[0]
         expected = self.lock['os']
-        if values != {'ID': expected['id'], 'VERSION_ID': expected['version_id']}:
-            raise ValueError(f'The installer supports {expected["id"]} {expected["version_id"]}; '
-                             'this operating system is not in the dependency lock')
+        detected = values.get('VERSION_ID', '')
+        tested = expected['version_id']
+        if values.get('ID') != expected['id']:
+            raise ValueError(f'Unsupported operating system; expected {expected["id"]}')
+        if detected != tested:
+            # Ubuntu release IDs are fixed-width YY.MM, so their string order is chronological.
+            if (expected['id'] != 'ubuntu' or not re.fullmatch(UBUNTU_RELEASE_PATTERN, detected)
+                    or not re.fullmatch(UBUNTU_RELEASE_PATTERN, tested) or detected < tested):
+                raise ValueError(f'Unsupported operating system version: {detected!r}; tested on {tested}')
+            print(f'[WARN] Ubuntu {detected} is newer than the tested Ubuntu {tested}. '
+                  'Continuing with the pinned dependency checks.', file=sys.stderr)
         result = self.command(['dpkg', '--print-architecture'])
         architecture = result.stdout.strip()
         if result.returncode != 0 or architecture not in self.lock['architectures']:

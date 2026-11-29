@@ -139,6 +139,30 @@ class DependencyLockTests(unittest.TestCase):
             manager.preflight()
         self.assertEqual(self.packages.calls, [['dpkg', '--print-architecture']])
 
+    def test_newer_ubuntu_warns_and_continues_dependency_checks(self):
+        manager = self.manager()
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            manager.preflight()
+        self.assertEqual(warning.getvalue(), '')
+        for release in ('24.10', '26.04'):
+            (self.system / 'etc/os-release').write_text(f'ID=ubuntu\nVERSION_ID="{release}"\n')
+            for action in (manager.preflight, manager.verify):
+                with (self.subTest(release=release, action=action.__name__),
+                      contextlib.redirect_stderr(io.StringIO()) as warning):
+                    action()
+                    self.assertIn(f'[WARN] Ubuntu {release} is newer than the tested Ubuntu 24.04',
+                                  warning.getvalue())
+        self.packages.versions['curl'] = '1.1-1'
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, 'newer.*downgrade'):
+            manager.preflight()
+
+    def test_unrecognized_os_does_not_qualify_for_newer_ubuntu_warning(self):
+        for fields in ('ID=debian\nVERSION_ID=26.04', 'ID=ubuntu\nVERSION_ID=rolling', 'ID=ubuntu'):
+            (self.system / 'etc/os-release').write_text(fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, 'operating system'):
+                self.manager().preflight()
+        self.assertFalse(self.packages.calls)
+
     def test_missing_dependencies_are_allowed_only_in_preflight(self):
         self.packages.versions.clear()
         self.binary.unlink()
