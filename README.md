@@ -29,7 +29,7 @@
 На сервере или внутри контейнера клонируйте ветку `main`.
 
 ```bash
-git clone --branch main https://github.com/drewlakee/warp-pipe-proxy.git
+git clone https://github.com/drewlakee/warp-pipe-proxy.git
 cd warp-pipe-proxy
 ```
 

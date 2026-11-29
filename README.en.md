@@ -29,7 +29,7 @@ Start with a fresh **Ubuntu 24.04 LTS (`amd64`) system running systemd** and a u
 Clone the `main` branch on the server or inside the container.
 
 ```bash
-git clone --branch main https://github.com/drewlakee/warp-pipe-proxy.git
+git clone https://github.com/drewlakee/warp-pipe-proxy.git
 cd warp-pipe-proxy
 ```
 
