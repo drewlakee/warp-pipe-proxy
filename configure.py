@@ -160,9 +160,12 @@ def render_client(settings, credentials):
                          'detour': 'proxy'}],
             'final': 'dns-proxy'
         },
-        'inbounds': [{'type': 'tun', 'tag': 'tun-in',
-                      'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
-                      'auto_route': True, 'strict_route': True}],
+        'inbounds': [
+            {'type': 'tun', 'tag': 'tun-in',
+             'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+             'auto_route': True, 'strict_route': True},
+            {'type': 'mixed', 'tag': 'mixed-in', 'listen': '127.0.0.1', 'listen_port': 2080}
+        ],
         'outbounds': [{
             'type': 'vless', 'tag': 'proxy', 'server': settings['public_ip'],
             'server_port': settings['vless_port'], 'uuid': credentials['uuid'],

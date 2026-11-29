@@ -154,6 +154,8 @@ vless://<UUID>@203.0.113.10:10443?encryption=none&flow=xtls-rprx-vision&security
 
 **Профиль sing-box.** Для системного туннеля (TUN) и DNS через прокси сохраните JSON, перенесите файл на устройство и импортируйте его в sing-box.
 
+После запуска профиля приложения на этом устройстве могут использовать SOCKS5 или HTTP-прокси по адресу `127.0.0.1:2080`.
+
 ```bash
 umask 077
 sudo warp-pipe-proxy client-profile --device phone > phone.json

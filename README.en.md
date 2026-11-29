@@ -154,6 +154,8 @@ vless://<UUID>@203.0.113.10:10443?encryption=none&flow=xtls-rprx-vision&security
 
 **sing-box profile.** For a system-wide tunnel (TUN) and DNS through the proxy, save the JSON, transfer the file to the device and import it into sing-box.
 
+Once the profile is running, apps on the same device can use `127.0.0.1:2080` as a SOCKS5 or HTTP proxy.
+
 ```bash
 umask 077
 sudo warp-pipe-proxy client-profile --device phone > phone.json
