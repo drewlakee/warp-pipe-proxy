@@ -48,6 +48,8 @@ class AdminTests(unittest.TestCase):
             with patch.object(admin, 'ROOT', root), patch('sys.argv', ['admin.py', 'client-profile', '--device', 'default', '--endpoint', '192.168.1.5', '--port', '443']), contextlib.redirect_stdout(output):
                 self.assertEqual(admin.main(), 0)
             profile = json.loads(output.getvalue())
+            self.assertIn({'type': 'mixed', 'tag': 'mixed-in', 'listen': '127.0.0.1', 'listen_port': 2080},
+                          profile['inbounds'])
             outbound = profile['outbounds'][0]
             self.assertEqual(outbound['server'], '192.168.1.5')
             self.assertEqual(outbound['server_port'], 443)
