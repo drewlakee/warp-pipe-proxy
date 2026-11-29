@@ -353,6 +353,10 @@ port = $(echo "$SSH_PORTS" | paste -sd, -)
 maxretry = 5
 findtime = 10m
 bantime = 1h
+bantime.increment = true
+bantime.factor = 1
+bantime.maxtime = 4w
+bantime.rndtime = 10m
 EOF
     fail2ban-client -c "$STAGE/fail2ban" -t
 }
