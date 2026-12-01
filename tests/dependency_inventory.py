@@ -71,16 +71,34 @@ def direct_inventory(lock, packages):
         for name, version in lock['packages'][group].items():
             if name in expected:
                 raise ValueError('Duplicate direct dependency in lock: ' + name)
-            expected[name] = version
+            expected[name] = (version, group == 'engine')
     installed = {item['name']: item for item in packages}
     direct = {}
-    for name, version in sorted(expected.items()):
+    for name, (version, exact) in sorted(expected.items()):
         package = installed.get(name)
-        if package is None or package['version'] != version:
-            actual = package['version'] if package else 'missing'
+        actual = package['version'] if package else 'missing'
+        accepted = package is not None and actual == version
+        if package is not None and not accepted and not exact:
+            comparison = subprocess.run(
+                ['dpkg', '--compare-versions', actual, 'gt', version], check=False,
+                capture_output=True, text=True, timeout=30, env={**os.environ, 'LC_ALL': 'C'})
+            if comparison.returncode not in (0, 1):
+                raise ValueError(f'Cannot compare inventory versions for {name}: {actual}, {version}')
+            accepted = comparison.returncode == 0
+        if not accepted:
             raise ValueError(f'Inventory disagrees with lock: {name}: expected {version}, found {actual}')
         direct[name] = {key: package[key] for key in ('version', 'architecture')}
     return direct
+
+
+def newer_system_packages(lock, direct):
+    """Describe accepted deviations without labelling them as the tested lock."""
+    return {
+        name: {'tested_version': version, 'installed_version': direct[name]['version']}
+        for group in ('common', 'host')
+        for name, version in lock['packages'][group].items()
+        if direct[name]['version'] != version
+    }
 
 
 def collect(lock_path):
@@ -121,6 +139,7 @@ def collect(lock_path):
         'architecture': architecture,
         'kernel': command_output(['uname', '-srmo']),
         'direct_packages': direct,
+        'newer_system_packages': newer_system_packages(lock, direct),
         'packages': packages,
         'binaries': binaries,
         'sing_box_sha256': engine_sha256,
@@ -133,7 +152,7 @@ def main():
     args = parser.parse_args()
     try:
         inventory = collect(args.lock)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Cannot collect dependency inventory: {error}\n')
     print(json.dumps(inventory, indent=2, sort_keys=True))
 

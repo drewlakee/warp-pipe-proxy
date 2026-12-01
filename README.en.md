@@ -4,9 +4,9 @@
 
 Run a personal VLESS Reality proxy on Ubuntu. Traffic goes through your server, so sites see its IP address. The installer configures sing-box and generates the keys.
 
-**Supported environment — Ubuntu 24.04 LTS, `amd64` (x86_64), sing-box `1.14.4`.** The full installation, operation, revocation, removal and fresh installation cycle is exercised in an Ubuntu VM. On newer Ubuntu releases, `install` and `check` print a warning and continue checking the pinned package versions. Older releases and other architectures are rejected. Container mode is available but is not covered by that VM scenario.
+**Tested environment — Ubuntu 24.04 LTS, `amd64` (x86_64), sing-box `1.14.4`.** The full installation, operation, revocation, removal and fresh installation cycle is exercised in an Ubuntu VM. On newer Ubuntu releases, `install` and `check` print a warning and continue checking dependencies under the [rules below](#locked-dependencies). Already installed newer system packages are retained with a warning. Older Ubuntu releases and other architectures are rejected. Container mode is available but is not covered by that VM scenario.
 
-[Exact dependency versions](dependencies.lock.json)
+[Tested dependency versions](dependencies.lock.json)
 
 ## What the installer configures
 
@@ -81,9 +81,9 @@ Pass `--container` each time you run `install` or `check`. Manage the firewall o
 
 ## Locked dependencies
 
-[`dependencies.lock.json`](dependencies.lock.json) records the exact direct APT dependency versions, taken from the validated Ubuntu 24.04 `amd64` VM. `install` passes `package=version` specifications to APT, then verifies installed versions before generating and applying configuration. The `check` command also verifies the lock file requirements.
+[`dependencies.lock.json`](dependencies.lock.json) records the exact direct APT dependency versions observed in the validated Ubuntu 24.04 `amd64` VM. These are the tested baseline for system packages and an exact requirement for sing-box. `install` passes specific `package=version` specifications to APT under the rules below, then verifies installed packages before generating and applying configuration. The `check` command uses the same rules.
 
-| Package | Exact APT version | Used in |
+| Package | Tested APT version | Used in |
 | --- | --- | --- |
 | `sing-box` | `1.14.4` | VPS and container |
 | `curl` | `8.5.0-2ubuntu10.16` | VPS and container |
@@ -98,11 +98,17 @@ Pass `--container` each time you run `install` or `check`. Manage the firewall o
 | `ufw` | `0.36.2-6` | VPS only |
 | `fail2ban` | `1.0.2-3ubuntu0.1` | VPS only |
 
-Missing system dependencies are installed; older versions may be upgraded to the listed versions. If an applicable package is already newer, installation stops **before APT or configuration changes**: there is no automatic downgrade. If a required version is unavailable in the configured APT repositories, installation fails instead of selecting another version.
+Every system dependency in the table except sing-box follows these rules:
+
+- **Missing or older than the tested version:** the installer requests the exact version from the lock file. Installation fails if that version is unavailable in the configured APT repositories.
+- **The tested version is installed:** the installer uses it without a package-version warning.
+- **A newer version is installed:** `install` and `check` print a warning with the installed and tested versions and continue. The APT request specifies the already installed version of that package, so the installer does not request a downgrade to the lock file version.
+
+For example, an installed `ca-certificates=20261130ubuntu0.24.04.1` is retained even though the lock file lists `20260816ubuntu0.24.04.2`. The warning identifies a difference from the tested baseline; it does not establish compatibility with every newer version. Missing, older or incompletely installed dependencies still fail the final verification.
 
 sing-box has a separate rule: an existing package must already be `1.14.4`, and the executable must belong to that package and report the same version. A different engine version, a manual installation or a `sing-box` executable shadowed through `PATH` stops installation before APT or configuration changes. The installer does not automatically upgrade or downgrade an existing engine.
 
-The lock file pins the project's direct dependencies. It does not pin the entire OS image, kernel or transitive package dependencies. In particular, the `python3` version in the table belongs to Ubuntu's metapackage. The full VM package inventory is retained as a [CI validation](.github/workflows/proxy-checks.yml) artifact; the lock file's `provenance` field identifies the source of the chosen versions. The installer adds no `apt-mark hold` or global APT preferences: administrators retain normal control of OS updates, and subsequent `install` and `check` commands verify compatibility with the lock file again.
+The lock file records tested versions of the project's direct dependencies. It does not pin the entire OS image, kernel or transitive package dependencies. In particular, the `python3` version in the table belongs to Ubuntu's metapackage. The full inventory of packages actually installed in the VM is retained as a [CI validation](.github/workflows/proxy-checks.yml) artifact, including deviations for newer system packages. The `provenance` field identifies the source of the original tested baseline. The installer adds no `apt-mark hold` or global APT preferences: administrators retain normal control of OS updates, and subsequent `install` and `check` commands check versions under these rules again.
 
 ## Connect a device
 
@@ -297,7 +303,7 @@ Do not edit the internal markers or hashes manually. See [Management and diagnos
 | `/etc/systemd/system/warp-pipe-proxy.service` | Generated service unit; root, mode `0644`. Runs sing-box as `warp-pipe-proxy` and depends on Unbound. |
 | `/usr/local/bin/warp-pipe-proxy` | Command launcher; root, mode `0755`. Uses the installed project copy, so routine management does not require the original checkout. |
 | `/usr/local/lib/warp-pipe-proxy/` | Installed shell/Python modules and the `.managed` marker; directory mode `0755`, root-owned files with mode `0644`. Updated when installing from a checkout. |
-| `/usr/local/lib/warp-pipe-proxy/{dependencies.lock.json,dependencies.py}` | Exact direct dependency versions and their validation code. Copied with the installed command, contain no secrets, and create no additional state under `/etc/warp-pipe-proxy/`. |
+| `/usr/local/lib/warp-pipe-proxy/{dependencies.lock.json,dependencies.py}` | Tested direct dependency versions and package validation code. Copied with the installed command, contain no secrets, and create no additional state under `/etc/warp-pipe-proxy/`. |
 | `/var/lib/warp-pipe-proxy/` | Working directory and home directory for the `warp-pipe-proxy` system user. Keys and settings are stored separately under `/etc/warp-pipe-proxy/`. |
 | `/etc/apt/sources.list.d/warp-pipe-proxy-sagernet.sources` | Definition for the official sing-box APT repository; root, mode `0644`. Added when sing-box is not already installed; the project-owned file is removed by `uninstall`. |
 | `/etc/apt/keyrings/sagernet.asc` | Shared sing-box repository key; root, mode `0644`. Other APT sources may use it, so it is retained after project removal. |

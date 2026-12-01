@@ -13,7 +13,7 @@ import dependencies
 
 
 class FakePackages:
-    """Only known read-only commands are accepted; no real package tools run."""
+    """Package inspection is fake; only read-only Debian version comparisons run."""
     def __init__(self, versions):
         self.versions = dict(versions)
         self.status = {}
@@ -39,11 +39,7 @@ class FakePackages:
         if arguments == ['dpkg-query', '--search', '/usr/bin/sing-box']:
             return subprocess.CompletedProcess(arguments, 0, self.owner)
         if arguments[:2] == ['dpkg', '--compare-versions']:
-            _, _, actual, operator, expected = arguments
-            ranks = {'0.9-1': 0, '1.0-1': 1, '1.1-1': 2}
-            left, right = ranks[actual], ranks[expected]
-            result = left < right if operator == 'lt' else left > right
-            return subprocess.CompletedProcess(arguments, 0 if result else 1, '')
+            return subprocess.run(arguments, **kwargs)
         if arguments[0].endswith('/usr/bin/sing-box') and arguments[1:] == ['version']:
             return subprocess.CompletedProcess(arguments, 0, self.runtime)
         raise AssertionError(f'Unexpected command, possibly a mutation: {arguments}')
@@ -93,8 +89,30 @@ class DependencyLockTests(unittest.TestCase):
         self.assertNotIn('ufw=1.0-1', manager.specs(container=True))
         self.assertEqual(manager.package('sing-box'), 'sing-box=1.14.4')
         self.assertEqual(manager.package('iproute2'), 'iproute2=1.0-1')
+        calls_before_lookup = list(self.packages.calls)
         with self.assertRaisesRegex(ValueError, 'not pinned'):
             manager.package('unlisted-package')
+        self.assertEqual(self.packages.calls, calls_before_lookup)
+
+    def test_prerequisite_package_lookup_preserves_newer_iproute2(self):
+        manager = self.manager()
+        # The installer requests this package separately when ss is unavailable.
+        for installed, target in (('1.1-1', '1.1-1'), ('1.0-1', '1.0-1'),
+                                  ('0.9-1', '1.0-1'), (None, '1.0-1')):
+            if installed is None:
+                self.packages.versions.pop('iproute2', None)
+            else:
+                self.packages.versions['iproute2'] = installed
+            with self.subTest(installed=installed):
+                self.assertEqual(manager.package('iproute2'), f'iproute2={target}')
+
+    def test_engine_package_lookup_remains_the_lock_target_without_inspection(self):
+        manager = self.manager()
+        self.packages.versions['sing-box'] = '1.15.0'
+        with patch.object(manager, 'which', side_effect=AssertionError('Engine PATH must not be inspected')):
+            self.assertEqual(manager.package('sing-box'), 'sing-box=1.14.4')
+            self.packages.versions.pop('sing-box')
+            self.assertEqual(manager.package('sing-box'), 'sing-box=1.14.4')
         self.assertFalse(self.packages.calls)
 
     def test_malformed_metadata_and_nonexact_pins_are_rejected(self):
@@ -153,8 +171,13 @@ class DependencyLockTests(unittest.TestCase):
                     self.assertIn(f'[WARN] Ubuntu {release} is newer than the tested Ubuntu 24.04',
                                   warning.getvalue())
         self.packages.versions['curl'] = '1.1-1'
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, 'newer.*downgrade'):
-            manager.preflight()
+        for action in (manager.preflight, manager.verify):
+            with self.subTest(action=action.__name__), contextlib.redirect_stderr(io.StringIO()) as warning:
+                action()
+                self.assertIn('[WARN] Ubuntu 26.04', warning.getvalue())
+                self.assertIn('curl', warning.getvalue())
+                self.assertIn('1.1-1', warning.getvalue())
+                self.assertIn('1.0-1', warning.getvalue())
 
     def test_unrecognized_os_does_not_qualify_for_newer_ubuntu_warning(self):
         for fields in ('ID=debian\nVERSION_ID=26.04', 'ID=ubuntu\nVERSION_ID=rolling', 'ID=ubuntu'):
@@ -172,38 +195,109 @@ class DependencyLockTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not installed'):
             manager.verify()
 
-    def test_lower_system_dependency_is_allowed_but_verify_requires_exact_pin(self):
+    def test_missing_and_older_system_dependencies_keep_the_tested_apt_target(self):
         self.packages.versions['curl'] = '0.9-1'
+        del self.packages.versions['qrencode']
         manager = self.manager()
-        manager.preflight()
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            manager.preflight()
+            specs = manager.specs()
+        self.assertEqual(warning.getvalue(), '')
+        self.assertIn('curl=1.0-1', specs)
+        self.assertIn('qrencode=1.0-1', specs)
         with self.assertRaisesRegex(ValueError, 'curl=1.0-1'):
             manager.verify()
 
-    def test_newer_system_dependency_is_not_downgraded(self):
-        self.packages.versions['curl'] = '1.1-1'
-        with self.assertRaisesRegex(ValueError, 'newer.*downgrade'):
-            self.manager().preflight()
+    def test_newer_ca_certificates_warns_is_preserved_in_apt_and_passes_verification(self):
+        tested = '20260816ubuntu0.24.04.2'
+        actual = '20261130ubuntu0.24.04.1'
+        self.metadata['packages']['common']['ca-certificates'] = tested
+        self.save_metadata()
+        self.packages.versions['ca-certificates'] = actual
+        manager = self.manager()
+        for action in (manager.preflight, manager.verify):
+            with self.subTest(action=action.__name__), contextlib.redirect_stderr(io.StringIO()) as warning:
+                action()
+                self.assertIn('[WARN]', warning.getvalue())
+                self.assertIn('ca-certificates', warning.getvalue())
+                self.assertIn(tested, warning.getvalue())
+                self.assertIn(actual, warning.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            specs = manager.specs()
+        self.assertIn(f'ca-certificates={actual}', specs)
+        self.assertNotIn(f'ca-certificates={tested}', specs)
+        self.assertIn('curl=1.0-1', specs)
+
+    def test_newer_system_versions_use_debian_epoch_and_prerelease_ordering(self):
+        # Both cases would be reversed by comparing version strings alphabetically.
+        for tested, actual in (('9.0-1', '1:1.0-1'), ('1.0~rc1-1', '1.0-1')):
+            self.metadata['packages']['common']['curl'] = tested
+            self.save_metadata()
+            self.packages.versions['curl'] = actual
+            manager = self.manager()
+            with self.subTest(tested=tested, actual=actual), contextlib.redirect_stderr(io.StringIO()) as warning:
+                manager.preflight()
+                manager.verify()
+                self.assertIn(f'curl={actual}', manager.specs())
+                self.assertIn('[WARN]', warning.getvalue())
+                self.assertIn(tested, warning.getvalue())
+                self.assertIn(actual, warning.getvalue())
+
+    def test_older_debian_prerelease_is_not_misclassified_as_newer(self):
+        self.metadata['packages']['common']['curl'] = '1.0-1'
+        self.save_metadata()
+        self.packages.versions['curl'] = '1.0~rc1-1'
+        manager = self.manager()
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            manager.preflight()
+            self.assertIn('curl=1.0-1', manager.specs())
+        self.assertEqual(warning.getvalue(), '')
+        with self.assertRaisesRegex(ValueError, 'curl=1.0-1'):
+            manager.verify()
 
     def test_container_does_not_require_or_inspect_host_only_packages(self):
         self.packages.versions['ufw'] = '1.1-1'
         del self.packages.versions['fail2ban']
         manager = self.manager()
-        manager.preflight(container=True)
-        manager.verify(container=True)
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            manager.preflight(container=True)
+            manager.verify(container=True)
+            specs = manager.specs(container=True)
+        self.assertEqual(warning.getvalue(), '')
+        self.assertFalse(any(spec.startswith(('ufw=', 'fail2ban=')) for spec in specs))
         queried = [command[-1] for command in self.packages.calls if command[:2] == ['dpkg-query', '--show']]
         self.assertNotIn('ufw', queried)
         self.assertNotIn('fail2ban', queried)
-        with self.assertRaisesRegex(ValueError, 'newer.*downgrade'):
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
             manager.preflight()
+            self.assertIn('ufw', warning.getvalue())
+            self.assertIn('1.1-1', warning.getvalue())
+            self.assertIn('ufw=1.1-1', manager.specs())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, 'fail2ban=.*missing'):
+            manager.verify()
+
+    def test_newer_host_dependency_warns_and_passes_final_verification(self):
+        self.packages.versions['fail2ban'] = '1.1-1'
+        manager = self.manager()
+        for action in (manager.preflight, manager.verify):
+            with self.subTest(action=action.__name__), contextlib.redirect_stderr(io.StringIO()) as warning:
+                action()
+                self.assertIn('[WARN]', warning.getvalue())
+                self.assertIn('fail2ban', warning.getvalue())
+                self.assertIn('1.1-1', warning.getvalue())
+                self.assertIn('1.0-1', warning.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn('fail2ban=1.1-1', manager.specs())
 
     def test_engine_never_automatically_changes_even_from_an_older_version(self):
         for version in ('1.13.0', '1.15.0'):
             with self.subTest(version=version):
                 self.packages.versions['sing-box'] = version
-                self.packages.calls.clear()
-                with self.assertRaisesRegex(ValueError, 'no automatic engine upgrade or downgrade'):
-                    self.manager().preflight()
-                self.assertFalse(any(command[0] == str(self.binary) for command in self.packages.calls))
+                for action in (self.manager().preflight, self.manager().verify):
+                    self.packages.calls.clear()
+                    with self.assertRaisesRegex(ValueError, 'no automatic engine upgrade or downgrade'):
+                        action()
+                    self.assertFalse(any(command[0] == str(self.binary) for command in self.packages.calls))
 
     def test_manual_engine_is_rejected_before_executing_it(self):
         del self.packages.versions['sing-box']
@@ -238,16 +332,29 @@ class DependencyLockTests(unittest.TestCase):
             self.manager().preflight()
 
     def test_incomplete_package_status_and_query_errors_fail_closed(self):
+        self.packages.versions['curl'] = '1.1-1'
         self.packages.status['curl'] = 'half-installed'
-        with self.assertRaisesRegex(ValueError, 'not fully installed'):
-            self.manager().preflight()
+        manager = self.manager()
+        for action in (manager.preflight, manager.specs, manager.verify):
+            with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, 'not fully installed'):
+                action()
         self.packages.status.clear()
         key = ('dpkg-query', '--show', '--showformat=${db:Status-Status}\t${Version}\n', 'curl')
         self.packages.failures[key] = 2
-        with self.assertRaisesRegex(ValueError, 'Cannot inspect'):
-            self.manager().preflight()
+        for action in (manager.preflight, manager.specs, manager.verify):
+            with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, 'Cannot inspect'):
+                action()
 
-    def test_verify_accepts_only_the_complete_exact_set(self):
+    def test_failed_version_comparison_cannot_accept_a_newer_package(self):
+        self.packages.versions['curl'] = '1.1-1'
+        for operator in ('lt', 'gt'):
+            self.packages.failures[('dpkg', '--compare-versions', '1.1-1', operator, '1.0-1')] = 2
+        manager = self.manager()
+        for action in (manager.preflight, manager.specs, manager.verify):
+            with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, 'Cannot compare'):
+                action()
+
+    def test_verify_requires_all_dependencies_to_be_installed(self):
         manager = self.manager()
         manager.verify()
         del self.packages.versions['qrencode']
@@ -260,9 +367,30 @@ class DependencyLockTests(unittest.TestCase):
         for action, extra, expected in cases:
             with self.subTest(action=action), patch.object(dependencies, 'DependencyLock', return_value=manager), \
                     patch.object(sys, 'argv', ['dependencies.py', action, *extra]), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
+                    contextlib.redirect_stdout(io.StringIO()) as output, \
+                    contextlib.redirect_stderr(io.StringIO()) as warning:
                 dependencies.main()
                 self.assertEqual(output.getvalue(), expected)
+                self.assertEqual(warning.getvalue(), '')
+
+    def test_cli_newer_package_warning_does_not_pollute_the_apt_specs(self):
+        self.packages.versions['curl'] = '1.1-1'
+        manager = self.manager()
+        for action in ('preflight', 'specs', 'verify'):
+            with (self.subTest(action=action),
+                  patch.object(dependencies, 'DependencyLock', return_value=manager),
+                  patch.object(sys, 'argv', ['dependencies.py', action]),
+                  contextlib.redirect_stdout(io.StringIO()) as output,
+                  contextlib.redirect_stderr(io.StringIO()) as warning):
+                dependencies.main()
+                if action == 'specs':
+                    expected = {**self.metadata['packages']['common'], **self.metadata['packages']['host']}
+                    expected['curl'] = '1.1-1'
+                    self.assertEqual(output.getvalue().splitlines(),
+                                     [f'{name}={version}' for name, version in expected.items()])
+                else:
+                    self.assertEqual(output.getvalue(), '')
+                    self.assertIn('[WARN]', warning.getvalue())
 
 
 if __name__ == '__main__':

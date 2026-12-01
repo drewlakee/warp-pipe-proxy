@@ -41,6 +41,7 @@ jobs:
           if-no-files-found: error
       - name: Show runner forwarding state on failure
         if: failure()
+        timeout-minutes: 1
         run: |
           ip -4 route
           sudo iptables -w -nvL FORWARD

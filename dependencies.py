@@ -1,4 +1,4 @@
-"""Read the dependency lock and check the exact supported package versions without writes."""
+"""Check the tested dependency baseline and retain newer system packages without writes."""
 
 import argparse
 import json
@@ -77,12 +77,23 @@ class DependencyLock:
         return packages
 
     def specs(self, container=False):
-        return [f'{name}={version}' for name, version in self.selected(container, engine=False).items()]
+        return [self.system_package_spec(name, tested)
+                for name, tested in self.selected(container, engine=False).items()]
+
+    def system_package_spec(self, name, tested):
+        actual = self.installed_version(name)
+        # Keep newer direct dependencies explicit in APT's plan, so another
+        # requested package cannot silently select an older version of them.
+        version = actual if actual is not None and self.compare(actual, 'gt', tested) else tested
+        return f'{name}={version}'
 
     def package(self, name):
         for group in GROUPS:
             if name in self.lock['packages'][group]:
-                return f'{name}={self.lock["packages"][group][name]}'
+                tested = self.lock['packages'][group][name]
+                if group == 'engine':
+                    return f'{name}={tested}'
+                return self.system_package_spec(name, tested)
         raise ValueError(f'Package is not pinned in the dependency lock: {name}')
 
     def platform(self):
@@ -109,7 +120,7 @@ class DependencyLock:
                     or not re.fullmatch(UBUNTU_RELEASE_PATTERN, tested) or detected < tested):
                 raise ValueError(f'Unsupported operating system version: {detected!r}; tested on {tested}')
             print(f'[WARN] Ubuntu {detected} is newer than the tested Ubuntu {tested}. '
-                  'Continuing with the pinned dependency checks.', file=sys.stderr)
+                  'Continuing with the dependency checks.', file=sys.stderr)
         result = self.command(['dpkg', '--print-architecture'])
         architecture = result.stdout.strip()
         if result.returncode != 0 or architecture not in self.lock['architectures']:
@@ -171,6 +182,11 @@ class DependencyLock:
         if runtime.returncode != 0 or not lines or lines[0] != expected_line:
             raise ValueError(f'The packaged sing-box binary does not report {expected_line}')
 
+    def warn_newer_system_package(self, name, actual, tested):
+        print(f'[WARN] Installed {name} {actual} is newer than tested {tested}. '
+              'Keeping the installed version without downgrading; '
+              'it is outside the tested dependency baseline.', file=sys.stderr)
+
     def preflight(self, container=False):
         architecture = self.platform()
         self.verify_engine(architecture, allow_missing=True)
@@ -179,8 +195,8 @@ class DependencyLock:
             if actual is None or actual == expected or self.compare(actual, 'lt', expected):
                 continue
             if self.compare(actual, 'gt', expected):
-                raise ValueError(f'Installed {name} {actual} is newer than required {expected}; '
-                                 'refusing an automatic downgrade')
+                self.warn_newer_system_package(name, actual, expected)
+                continue
             raise ValueError(f'Installed {name} {actual} differs from the exact required version {expected}')
 
     def verify(self, container=False):
@@ -188,8 +204,13 @@ class DependencyLock:
         self.verify_engine(architecture, allow_missing=False)
         for name, expected in self.selected(container, engine=False).items():
             actual = self.installed_version(name)
-            if actual != expected:
-                raise ValueError(f'Required {name}={expected}; installed version is {actual or "missing"}')
+            if actual == expected:
+                continue
+            if actual is not None and self.compare(actual, 'gt', expected):
+                self.warn_newer_system_package(name, actual, expected)
+                continue
+            raise ValueError(f'Required {name}={expected} or a newer installed system package; '
+                             f'installed version is {actual or "missing"}')
 
 
 def main():
