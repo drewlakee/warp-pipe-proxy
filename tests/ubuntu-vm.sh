@@ -203,7 +203,44 @@ guest ufw allow proto tcp from "$source_ip" to any port 22
 guest ufw --force delete allow 22/tcp comment 'warp-pipe-proxy SSH preservation'
 ssh_restricted=yes
 guest ufw show added > "$tmp/existing-policy"
-install_proxy
+# Exercise retention of a newer real system package even if today's image still
+# matches the tracked lock. Only lower this disposable checkout's test baseline;
+# never forge package metadata or change the package itself. The first-install
+# inventory above always uses the unmodified tracked lock.
+ca_version=$(guest dpkg-query --show '--showformat=${Version}' ca-certificates)
+guest dpkg --compare-versions "$ca_version" gt 0
+guest cp /root/project/dependencies.lock.json /root/dependencies-original.json
+guest python3 - <<'PY'
+import json
+from pathlib import Path
+path = Path('/root/project/dependencies.lock.json')
+lock = json.loads(path.read_text())
+lock['packages']['common']['ca-certificates'] = '0'
+path.write_text(json.dumps(lock, indent=2) + '\n')
+PY
+guest python3 -B /root/project/dependencies.py preflight \
+    > "$tmp/newer-package-preflight.stdout" 2> "$tmp/newer-package-preflight.stderr"
+test ! -s "$tmp/newer-package-preflight.stdout"
+grep -Fq "[WARN] Installed ca-certificates $ca_version is newer than tested 0." "$tmp/newer-package-preflight.stderr"
+guest python3 -B /root/project/dependencies.py specs \
+    > "$tmp/newer-package-specs" 2> "$tmp/newer-package-specs.stderr"
+grep -Fxq "ca-certificates=$ca_version" "$tmp/newer-package-specs"
+test ! -s "$tmp/newer-package-specs.stderr"
+if grep -Fq '[WARN]' "$tmp/newer-package-specs"; then
+    echo 'Dependency warnings contaminated the APT package list' >&2
+    exit 1
+fi
+install_proxy 2>&1 | tee "$tmp/newer-package-install.log"
+grep -Fq "[WARN] Installed ca-certificates $ca_version is newer than tested 0." "$tmp/newer-package-install.log"
+[[ $(guest dpkg-query --show '--showformat=${Version}' ca-certificates) == "$ca_version" ]]
+guest warp-pipe-proxy check > "$tmp/newer-package-check.log" 2>&1
+grep -Fq "[WARN] Installed ca-certificates $ca_version is newer than tested 0." "$tmp/newer-package-check.log"
+# Remove the test-only baseline from both source and installed copies, then
+# record their real ownership before the reboot and permanent-removal scenarios.
+guest mv /root/dependencies-original.json /root/project/dependencies.lock.json
+guest install -m 644 /root/project/dependencies.lock.json /usr/local/lib/warp-pipe-proxy/dependencies.lock.json
+guest python3 -B /root/project/lifecycle.py record
+guest python3 -B /root/project/dependencies.py verify
 guest ufw show added | diff - "$tmp/existing-policy"
 check_ssh_access
 request laptop https://example.com
@@ -334,7 +371,7 @@ request phone https://example.com deny
 guest warp-pipe-proxy device-add --device fresh
 export_profile fresh
 request fresh https://example.com
-echo 'PASS: dependency checks, firewall initialization/preservation, external VLESS, reboot, revocation during outage, rollback, permanent uninstall and fresh reinstall'
+echo 'PASS: dependency checks and newer system package preservation, firewall initialization/preservation, external VLESS, reboot, revocation during outage, rollback, permanent uninstall and fresh reinstall'
 python3 - <<'PY'
 import json
 from pathlib import Path
