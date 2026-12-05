@@ -19,6 +19,7 @@ BINARY_COMMANDS = {
     'ufw': ('ufw', '--version'),
     'python3': ('python3', '--version'),
     'bash': ('bash', '--version'),
+    'nmap': ('nmap', '--version'),
     'openssl': ('openssl', 'version', '-a'),
     'curl': ('curl', '--version'),
     'dig': ('dig', '-v'),

@@ -243,9 +243,18 @@ class LifecycleTests(unittest.TestCase):
         original = (self.root / 'credentials.json').read_bytes()
         self.manager.record()
         current = self.manager.read_manifest()
-        self.assertEqual(current['version'], 4)
+        self.assertEqual(current['version'], 5)
         self.assertTrue(set(lifecycle.OWNED_FILES).issubset(current['files']))
         self.assertEqual((self.root / 'credentials.json').read_bytes(), original)
+
+    def test_v4_can_upgrade_with_the_scan_module(self):
+        manifest = self.manager.read_manifest()
+        manifest['version'] = 4
+        del manifest['files'][lifecycle.BUNDLE + '/scan_sni.py']
+        lifecycle.write_json(self.root / 'ownership.json', manifest)
+        self.manager.record()
+        self.assertIn(lifecycle.BUNDLE + '/scan_sni.py', self.manager.read_manifest()['files'])
+        self.assertTrue(self.manager.uninstall())
 
     def test_version_two_installation_without_dependency_lock_can_be_removed(self):
         manifest = self.manager.read_manifest()
@@ -280,7 +289,7 @@ class LifecycleTests(unittest.TestCase):
         self.manager.target(lifecycle.BUNDLE + '/dependencies.py').write_bytes(b'new checker')
         self.manager.record()
         self.assertEqual(self.manager.state(), state)
-        self.assertEqual(self.manager.read_manifest()['version'], 4)
+        self.assertEqual(self.manager.read_manifest()['version'], 5)
         for name in lifecycle.OBSOLETE_FILES:
             self.assertFalse(self.manager.target(name).exists())
         self.assertTrue(self.manager.uninstall())
