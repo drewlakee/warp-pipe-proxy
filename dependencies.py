@@ -82,10 +82,32 @@ class DependencyLock:
 
     def system_package_spec(self, name, tested):
         actual = self.installed_version(name)
-        # Keep newer direct dependencies explicit in APT's plan, so another
-        # requested package cannot silently select an older version of them.
-        version = actual if actual is not None and self.compare(actual, 'gt', tested) else tested
-        return f'{name}={version}'
+        if actual == tested or (actual is not None and self.compare(actual, 'gt', tested)):
+            return f'{name}={actual}'
+
+        # madison lists binary index entries separately from source packages.
+        index = self.command(['apt-cache', 'madison', name])
+        if index.returncode:
+            raise ValueError(f'Cannot read available APT versions for {name}: {index.stderr.strip()}')
+        available = set()
+        for line in index.stdout.splitlines():
+            fields = [part.strip() for part in line.split('|')]
+            if len(fields) == 3 and fields[0] == name and fields[2].endswith(' Packages'):
+                available.add(fields[1])
+        if tested in available:
+            return f'{name}={tested}'
+
+        policy = self.command(['apt-cache', 'policy', name])
+        if policy.returncode:
+            raise ValueError(f'Cannot read APT policy for {name}: {policy.stderr.strip()}')
+        match = re.search(r'^  Candidate: (\S+)$', policy.stdout, re.MULTILINE)
+        candidate = match.group(1) if match else '(none)'
+        if candidate not in available or not self.compare(candidate, 'gt', tested):
+            raise ValueError(f'Tested {name}={tested} is unavailable and APT has no newer installable '
+                             f'candidate (candidate: {candidate})')
+        print(f'[WARN] Tested {name}={tested} is unavailable. Selecting newer APT candidate '
+              f'{name}={candidate}.', file=sys.stderr)
+        return f'{name}={candidate}'
 
     def package(self, name):
         for group in GROUPS:

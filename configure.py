@@ -95,11 +95,15 @@ def prepare_credentials(credentials, action, name):
     return result
 
 
+def valid_reality_host(host):
+    return re.fullmatch(r'(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}', host) is not None
+
+
 def validate(settings, credentials):
     if not ipaddress.IPv4Address(settings['public_ip']).is_global:
         raise ValueError('public_ip must be a public IPv4 address')
     host = settings['reality_host']
-    if not re.fullmatch(r'(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}', host):
+    if not valid_reality_host(host):
         raise ValueError('Invalid reality_host')
     ports = [settings['vless_port'], settings['dns_port']]
     if any(type(p) is not int or not 1024 <= p <= 65535 for p in ports) or len(set(ports)) != 2:

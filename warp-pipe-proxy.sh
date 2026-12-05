@@ -19,12 +19,12 @@ while (( $# )); do
     case "$1" in
         --container) CONTAINER_MODE=1 ;;
         --help|-h) python3 "$BASE/admin.py" --help; exit 0 ;;
-        install|check|status|doctor|activity|logs|client-config|client-profile|client-qr|rotate-keys|device-list|device-add|device-revoke|uninstall)
+        install|check|status|doctor|scan-sni|activity|logs|client-config|client-profile|client-qr|rotate-keys|device-list|device-add|device-revoke|uninstall)
             if (( MODE_SELECTED )); then echo 'Specify only one command'; exit 2; fi
             MODE=$1
             MODE_SELECTED=1
             ;;
-        --url|--endpoint|--port|--since|--filter|--device)
+        --url|--cidr|--endpoint|--port|--since|--filter|--device)
             [[ $# -ge 2 ]] || { echo "Missing value for $1"; exit 2; }
             if [[ $1 == --url ]]; then CHECK_URL=$2; fi
             if [[ $1 == --device ]]; then DEVICE=$2; fi
@@ -45,7 +45,7 @@ else
     python3 "$BASE/admin.py" "${CLI_ARGS[@]}" --validate-only
 fi
 case "$MODE" in
-    status|doctor|activity|logs) exec python3 "$BASE/admin.py" "${CLI_ARGS[@]}" ;;
+    status|doctor|scan-sni|activity|logs) exec python3 "$BASE/admin.py" "${CLI_ARGS[@]}" ;;
 esac
 # Проверяем базовое окружение до создания файлов и запуска служб.
 [[ $EUID == 0 ]] || { echo 'Run with sudo/root'; exit 1; }
@@ -184,8 +184,8 @@ check_installation_prerequisites() {
     if ! command -v ss >/dev/null; then
         log 'Installing prerequisite iproute2 (ss) before inspecting network listeners'
         local prerequisite
-        prerequisite=$(python3 "$BASE/dependencies.py" package iproute2)
         apt-get update
+        prerequisite=$(python3 "$BASE/dependencies.py" package iproute2)
         apt-get install -y "$prerequisite"
         command -v ss >/dev/null || { log ERROR 'iproute2 installation did not provide ss' >&2; exit 1; }
     fi
@@ -276,14 +276,14 @@ initialize_settings_and_credentials() {
     stage 'Detecting IP, selecting Reality host and preparing keys'
     if [[ ! -f $ROOT/settings.json ]]; then
         log 'Detecting public IPv4 (HTTPS to api.ipify.org; fallback checkip.amazonaws.com)'
-        VPS_PUBLIC_IP=${VPS_PUBLIC_IP:-$(curl -4fsS --max-time 15 https://api.ipify.org || curl -4fsS --max-time 15 https://checkip.amazonaws.com)}
+        VPS_PUBLIC_IP=${VPS_PUBLIC_IP:-$(python3 "$BASE/scan_sni.py" public-ip)}
         export VPS_PUBLIC_IP
         candidates=${VPS_REALITY_HOST:-'www.microsoft.com www.cloudflare.com'}
         selected=''
         for host in $candidates; do
             [[ $host =~ ^[a-zA-Z0-9.-]+$ && $host != -* ]] || { log ERROR 'Invalid Reality host'; exit 1; }
             log "Checking TLS 1.3 and HTTP/2 for Reality host: $host"
-            if timeout 20 openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error -tls1_3 -alpn h2 </dev/null > "$ROOT/tls-check.txt" 2>&1 && grep -q 'ALPN protocol: h2' "$ROOT/tls-check.txt"; then
+            if python3 "$BASE/scan_sni.py" check-host "$host" > "$ROOT/tls-check.txt" 2>&1; then
                 selected=$host
                 break
             fi

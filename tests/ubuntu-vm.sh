@@ -71,7 +71,7 @@ guest ufw status | grep -q '^Status: inactive'
 ssh_check
 
 guest mkdir -p /root/project
-tar -cf - warp-pipe-proxy.sh runtime.sh logging.sh configure.py admin.py activity.py probe.py lifecycle.py uninstall_firewall.py \
+tar -cf - warp-pipe-proxy.sh runtime.sh logging.sh configure.py admin.py activity.py scan_sni.py probe.py lifecycle.py uninstall_firewall.py \
     dependencies.lock.json dependencies.py tests/dependency_inventory.py | guest tar -xf - -C /root/project
 install_proxy() { guest bash /root/project/warp-pipe-proxy.sh install; }
 # A shadowing manual binary must be rejected before APT, logs, backups, or
@@ -131,6 +131,22 @@ guest ufw show added | diff - "$tmp/preflight-rules"
 guest rm /usr/local/bin/sing-box
 install_proxy
 guest python3 -B /root/project/dependencies.py verify
+# Exercise the installed command against the other guest only. Trust its temporary
+# certificate for this command and resolve the test name locally.
+peer=$(lxc exec "$other" -- ip -4 -j route get "$server" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["prefsrc"])')
+lxc exec "$other" -- openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=edge.example.test \
+    -addext subjectAltName=DNS:edge.example.test -keyout /run/sni.key -out /run/sni.crt
+lxc exec "$other" -- systemd-run --unit=scan-sni-peer openssl s_server -accept 443 \
+    -cert /run/sni.crt -key /run/sni.key -tls1_3 -alpn h2 -www
+for _ in {1..20}; do
+    if lxc exec "$other" -- ss -H -ltn 'sport = :443' | grep -q .; then break; fi
+    sleep 1
+done
+lxc exec "$other" -- cat /run/sni.crt | guest tee /run/sni.crt >/dev/null
+printf '%s %s\n' "$peer" edge.example.test | guest tee -a /etc/hosts >/dev/null
+guest env SSL_CERT_FILE=/run/sni.crt warp-pipe-proxy scan-sni --cidr "$peer/32" > "$tmp/scan-sni.tsv"
+grep -Fxq "$(printf 'edge.example.test\t%s\t1.3\th2\t1' "$peer")" "$tmp/scan-sni.tsv"
+lxc exec "$other" -- systemctl stop scan-sni-peer
 install -d -m 755 artifacts
 guest python3 -B /root/project/tests/dependency_inventory.py --lock /root/project/dependencies.lock.json \
     > artifacts/tested-environment.json

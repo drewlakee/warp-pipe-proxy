@@ -20,11 +20,12 @@ UNIT = '/etc/systemd/system/warp-pipe-proxy.service'
 LAUNCHER = '/usr/local/bin/warp-pipe-proxy'
 BUNDLE = '/usr/local/lib/warp-pipe-proxy'
 BUNDLE_FILES = ('warp-pipe-proxy.sh', 'runtime.sh', 'logging.sh', 'configure.py',
-                'probe.py', 'admin.py', 'activity.py', 'lifecycle.py', 'uninstall_firewall.py',
+                'probe.py', 'admin.py', 'activity.py', 'scan_sni.py', 'lifecycle.py', 'uninstall_firewall.py',
                 'dependencies.py', 'dependencies.lock.json', '.managed')
 OWNED_FILES = (CONFIG, UNIT, LAUNCHER, *(BUNDLE + '/' + name for name in BUNDLE_FILES))
 OBSOLETE_FILES = (BUNDLE + '/VERSION', BUNDLE + '/release.py')
-V2_FILES = tuple(name for name in OWNED_FILES if Path(name).name not in ('dependencies.py', 'dependencies.lock.json'))
+V4_FILES = tuple(name for name in OWNED_FILES if name != BUNDLE + '/scan_sni.py')
+V2_FILES = tuple(name for name in V4_FILES if Path(name).name not in ('dependencies.py', 'dependencies.lock.json'))
 V3_FILES = (*V2_FILES, BUNDLE + '/dependencies.lock.json', *OBSOLETE_FILES)
 LEGACY_FILES = tuple(name for name in V2_FILES if not name.endswith('/uninstall_firewall.py'))
 UNBOUND = '/etc/unbound/unbound.conf.d/warp-pipe-proxy.conf'
@@ -34,7 +35,7 @@ APT_SOURCE = '/etc/apt/sources.list.d/warp-pipe-proxy-sagernet.sources'
 HOST_FILES = (UNBOUND, FAIL2BAN, *BBR_FILES, APT_SOURCE)
 ALL_CORE_FILES = (*OWNED_FILES, *OBSOLETE_FILES)
 ALL_FILES = (*ALL_CORE_FILES, *HOST_FILES)
-MANIFEST_FILES = {1: LEGACY_FILES, 2: V2_FILES, 3: V3_FILES, 4: OWNED_FILES}
+MANIFEST_FILES = {1: LEGACY_FILES, 2: V2_FILES, 3: V3_FILES, 4: V4_FILES, 5: OWNED_FILES}
 PURGE_MARKER = '/var/lib/warp-pipe-proxy-uninstalling.json'
 LOG_DIRECTORY = '/var/log/warp-pipe-proxy-installer'
 STATE_DIRECTORY = '/var/lib/warp-pipe-proxy'
@@ -199,7 +200,7 @@ class Lifecycle:
                 if name not in previous or digest(self.read_file(path)) != previous[name]:
                     raise ValueError(f'Refusing to remove an unowned or modified installer file: {path}')
                 obsolete.append(path)
-        manifest = {'version': 4, 'container': bool(container), 'files': {
+        manifest = {'version': 5, 'container': bool(container), 'files': {
             name: digest(self.read_file(self.target(name))) for name in OWNED_FILES}}
         # Shared package files are never recorded; these paths are specific to this project.
         for name in HOST_FILES:
@@ -408,7 +409,7 @@ class Lifecycle:
                         raise ValueError(f'No ownership manifest for {name}; review the file before uninstall')
                 if not any(self.present(directory) for directory in self.project_directories()):
                     return False
-                manifest = {'version': 4, 'container': False, 'files': {}}
+                manifest = {'version': 5, 'container': False, 'files': {}}
             pending = self.root / 'revocation-pending.json'
             revoked_config = self.present(pending)
             if revoked_config:

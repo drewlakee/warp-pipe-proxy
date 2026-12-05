@@ -11,15 +11,17 @@ from urllib.parse import urlsplit
 import activity
 import configure
 import probe
+import scan_sni
 
 ROOT = Path('/etc/warp-pipe-proxy')
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(prog='warp-pipe-proxy.sh', description='Warp Pipe Proxy: install, inspect and troubleshoot VLESS Reality')
-    parser.add_argument('command', choices=['install', 'check', 'status', 'doctor', 'logs', 'activity', 'client-config', 'client-profile', 'client-qr', 'rotate-keys',
+    parser.add_argument('command', choices=['install', 'check', 'status', 'doctor', 'scan-sni', 'logs', 'activity', 'client-config', 'client-profile', 'client-qr', 'rotate-keys',
                                            'device-add', 'device-revoke', 'device-list', 'uninstall'])
     parser.add_argument('--container', action='store_true', help='Do not manage host firewall or fail2ban')
+    parser.add_argument('--cidr', type=scan_sni.parse_cidr, help='IPv4 subnet to check for Reality names (/24 through /32)')
     parser.add_argument('--url', help='HTTP(S) site to compare directly and through VLESS; no redirects followed')
     parser.add_argument('--endpoint', help='Override client server IP (including private LAN IP); does not change server settings')
     parser.add_argument('--device', metavar='NAME', help='Device name for access changes, client exports or activity')
@@ -30,11 +32,13 @@ def parse_args(argv=None):
     parser.add_argument('--validate-only', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     device_commands = ('device-add', 'device-revoke', 'client-profile', 'client-config', 'client-qr')
-    for names, commands in [(('url',), ('check', 'doctor')), (('endpoint', 'port'), ('client-profile', 'client-qr')),
+    for names, commands in [(('cidr',), ('scan-sni',)), (('url',), ('check', 'doctor')), (('endpoint', 'port'), ('client-profile', 'client-qr')),
                             (('device',), (*device_commands, 'activity')),
                             (('follow', 'since'), ('logs', 'activity')), (('filter',), ('logs',))]:
         if args.command not in commands and any(getattr(args, name) not in (None, False) for name in names):
             parser.error(f'{", ".join(names)} only supported for {", ".join(commands)}')
+    if args.command == 'scan-sni' and args.container:
+        parser.error('scan-sni uses the same network checks on a VPS and in a container')
     if args.command == 'uninstall' and args.container:
         parser.error('uninstall reads the installation mode from its ownership metadata')
     if args.device is not None and not configure.valid_device_name(args.device):
@@ -175,6 +179,13 @@ def main():
         if args.port is not None:
             profile['outbounds'][0]['server_port'] = args.port
         print(json.dumps(profile, indent=2))
+        return 0
+    if args.command == 'scan-sni':
+        try:
+            scan_sni.scan(args.cidr)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'ERROR: {error}', file=sys.stderr)
+            return 1
         return 0
     if args.command == 'status':
         return 0 if status() else 1

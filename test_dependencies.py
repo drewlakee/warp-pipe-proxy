@@ -16,6 +16,8 @@ class FakePackages:
     """Package inspection is fake; only read-only Debian version comparisons run."""
     def __init__(self, versions):
         self.versions = dict(versions)
+        self.available = {name: [version] for name, version in versions.items()}
+        self.candidates = dict(versions)
         self.status = {}
         self.architecture = 'amd64'
         self.owner = 'sing-box: /usr/bin/sing-box\n'
@@ -28,6 +30,15 @@ class FakePackages:
         key = tuple(arguments)
         if key in self.failures:
             return subprocess.CompletedProcess(arguments, self.failures[key], '', 'simulated error')
+        if arguments[:2] == ['apt-cache', 'madison']:
+            name = arguments[2]
+            output = ''.join(f'{name:>10} | {version} | file:/repo ./ Packages\n'
+                             for version in self.available.get(name, []))
+            return subprocess.CompletedProcess(arguments, 0, output)
+        if arguments[:2] == ['apt-cache', 'policy']:
+            name = arguments[2]
+            output = f"{name}:\n  Candidate: {self.candidates.get(name, '(none)')}\n"
+            return subprocess.CompletedProcess(arguments, 0, output)
         if arguments == ['dpkg', '--print-architecture']:
             return subprocess.CompletedProcess(arguments, 0, self.architecture + '\n')
         if arguments[:2] == ['dpkg-query', '--show']:
@@ -81,7 +92,7 @@ class DependencyLockTests(unittest.TestCase):
     def manager(self):
         return dependencies.DependencyLock(self.project, self.system, self.packages, lambda name: self.chosen_binary)
 
-    def test_exact_specs_and_package_lookup_never_fall_back_to_latest(self):
+    def test_installed_exact_specs_and_engine_lookup_use_locked_versions(self):
         manager = self.manager()
         self.assertEqual(manager.specs(), [f'{name}={version}' for name, version in {
             **self.metadata['packages']['common'], **self.metadata['packages']['host']}.items()])
@@ -207,6 +218,36 @@ class DependencyLockTests(unittest.TestCase):
         self.assertIn('qrencode=1.0-1', specs)
         with self.assertRaisesRegex(ValueError, 'curl=1.0-1'):
             manager.verify()
+
+    def test_prefer_available_baseline_even_if_policy_candidate_is_newer(self):
+        name = 'ca-certificates'
+        del self.packages.versions[name]
+        self.packages.available[name] = ['2.0', '1.0-1']
+        self.packages.candidates[name] = '2.0'
+        self.assertEqual(self.manager().package(name), f'{name}=1.0-1')
+
+    def test_withdrawn_baseline_uses_exact_newer_apt_candidate(self):
+        name = 'ca-certificates'
+        self.packages.available[name] = ['2:1.0', '1:1.0']
+        self.packages.candidates[name] = '1:1.0'
+        for installed in ('0.9', None):
+            if installed is None:
+                del self.packages.versions[name]
+            else:
+                self.packages.versions[name] = installed
+            with self.subTest(installed=installed), contextlib.redirect_stderr(io.StringIO()) as warnings:
+                self.assertIn(f'{name}=1:1.0', self.manager().specs(container=True))
+                self.assertIn(f'{name}=1:1.0', warnings.getvalue())
+                self.assertIn(f'{name}=1.0-1', warnings.getvalue())
+
+    def test_withdrawn_baseline_requires_newer_downloadable_candidate(self):
+        name = 'iproute2'
+        del self.packages.versions[name]
+        self.packages.available[name] = ['0.9', '2.0']
+        for candidate in ['(none)', '0.9', '3.0']:
+            self.packages.candidates[name] = candidate
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(ValueError, 'no newer installable'):
+                self.manager().package(name)
 
     def test_newer_ca_certificates_warns_is_preserved_in_apt_and_passes_verification(self):
         tested = '20260816ubuntu0.24.04.2'

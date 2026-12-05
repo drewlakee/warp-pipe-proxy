@@ -33,6 +33,41 @@ git clone https://github.com/drewlakee/warp-pipe-proxy.git
 cd warp-pipe-proxy
 ```
 
+### Choosing an SNI for VLESS + Reality
+
+Clients connect to the **public IP and TCP port of your VPS** (port `10443` by default). They send the **hostname** in `reality_host` as SNI. The server needs outbound TCP 443 to that hostname. If you have no preferred host, run the usual `install`. On first installation it checks the built-in names and selects the first one that passes.
+
+To find a host in your subnet, run `scan-sni` **on the VPS**. Install `nmap` if scanning from a fresh checkout before setup. The regular installer includes it as a dependency.
+
+```bash
+sudo apt-get update
+sudo apt-get install nmap
+./warp-pipe-proxy.sh scan-sni
+```
+
+The command detects your public IPv4 and asks you to confirm a suggested `/24`. Check this against the network you have permission to scan. Your provider may have allocated a different prefix. Pass `--cidr` to specify the exact range (`/24` through `/32`). The example uses a documentation subnet and illustrative output. After installation, run `warp-pipe-proxy scan-sni` without sudo.
+
+```bash
+./warp-pipe-proxy.sh scan-sni --cidr 192.0.2.0/28
+```
+
+```text
+SNI                  IPv4         TLS  ALPN  A records
+edge.example.net     192.0.2.10   1.3  h2    1
+```
+
+Each row confirms that a name from the certificate resolved to the displayed IPv4 and that this address presented a valid, trusted certificate for that SNI and negotiated TLS 1.3 and `h2`. If `A records` exceeds one, the name has multiple IPv4 addresses. The row confirms the displayed address. Reality may reach another address later. Prefer a hostname whose DNS and HTTPS availability you can maintain. Zero candidates is a successful scan. A wildcard-only certificate or a server that requires a known SNI can leave a host undiscovered. An Nmap startup or execution error returns a nonzero exit code.
+
+**On first installation**, replace `edge.example.net` with a name from your results. The installer checks the hostname again from the VPS. Scanning leaves the running configuration untouched.
+
+```bash
+sudo env VPS_REALITY_HOST=edge.example.net ./warp-pipe-proxy.sh install
+```
+
+**On an installed server**, edit the `reality_host` field in `/etc/warp-pipe-proxy/settings.json` and run `sudo warp-pipe-proxy install` (add `--container` in a container). Export and import a fresh profile for each active device because the profile contains the SNI. You can keep the existing UUIDs and Reality keys.
+
+**Check connectivity.** Allow the inbound proxy TCP port in your provider firewall and the active VPS firewall. Give each device its own profile with `device-add --device NAME` so you can revoke it individually. Treat QR codes, VLESS links and JSON profiles as credentials. Run `sudo warp-pipe-proxy check` (add `--container` in a container), then test the imported profile from an external network. Export commands are in [Connect a device](#connect-a-device).
+
 ### VPS
 
 Run the installer on the VPS.
@@ -81,13 +116,14 @@ Pass `--container` each time you run `install` or `check`. Manage the firewall o
 
 ## Locked dependencies
 
-[`dependencies.lock.json`](dependencies.lock.json) records the exact direct APT dependency versions observed in the validated Ubuntu 24.04 `amd64` VM. These are the tested baseline for system packages and an exact requirement for sing-box. `install` passes specific `package=version` specifications to APT under the rules below, then verifies installed packages before generating and applying configuration. The `check` command uses the same rules.
+[`dependencies.lock.json`](dependencies.lock.json) records the exact direct APT dependency versions for Ubuntu 24.04 `amd64`. The original baseline comes from the validated VM and the `nmap` pin comes from the Ubuntu Noble archive. These are the tested baseline for system packages and an exact requirement for sing-box. `install` passes specific `package=version` specifications to APT under the rules below, then verifies installed packages before generating and applying configuration. The `check` command uses the same rules.
 
 | Package | Tested APT version | Used in |
 | --- | --- | --- |
 | `sing-box` | `1.14.4` | VPS and container |
 | `curl` | `8.5.0-2ubuntu10.16` | VPS and container |
 | `ca-certificates` | `20260816ubuntu0.24.04.2` | VPS and container |
+| `nmap` | `7.94+git20230807.3be01efb1+dfsg-3build2` | VPS and container |
 | `openssl` | `3.0.13-0ubuntu3.16` | VPS and container |
 | `python3` | `3.12.3-0ubuntu2.1` | VPS and container |
 | `dnsutils` | `1:9.18.39-0ubuntu0.24.04.9` | VPS and container |
@@ -100,7 +136,7 @@ Pass `--container` each time you run `install` or `check`. Manage the firewall o
 
 Every system dependency in the table except sing-box follows these rules:
 
-- **Missing or older than the tested version:** the installer requests the exact version from the lock file. Installation fails if that version is unavailable in the configured APT repositories.
+- **Missing or older than the tested version:** the installer requests the locked version when available. If it has disappeared from the package indexes, the installer uses the newer candidate selected by APT and prints a warning with both versions. Installation fails if no suitable candidate exists.
 - **The tested version is installed:** the installer uses it without a package-version warning.
 - **A newer version is installed:** `install` and `check` print a warning with the installed and tested versions and continue. The APT request specifies the already installed version of that package, so the installer does not request a downgrade to the lock file version.
 
