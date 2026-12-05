@@ -184,8 +184,8 @@ check_installation_prerequisites() {
     if ! command -v ss >/dev/null; then
         log 'Installing prerequisite iproute2 (ss) before inspecting network listeners'
         local prerequisite
-        prerequisite=$(python3 "$BASE/dependencies.py" package iproute2)
         apt-get update
+        prerequisite=$(python3 "$BASE/dependencies.py" package iproute2)
         apt-get install -y "$prerequisite"
         command -v ss >/dev/null || { log ERROR 'iproute2 installation did not provide ss' >&2; exit 1; }
     fi

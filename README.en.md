@@ -136,7 +136,7 @@ Pass `--container` each time you run `install` or `check`. Manage the firewall o
 
 Every system dependency in the table except sing-box follows these rules:
 
-- **Missing or older than the tested version:** the installer requests the exact version from the lock file. Installation fails if that version is unavailable in the configured APT repositories.
+- **Missing or older than the tested version:** the installer requests the locked version when available. If it has disappeared from the package indexes, the installer uses the newer candidate selected by APT and prints a warning with both versions. Installation fails if no suitable candidate exists.
 - **The tested version is installed:** the installer uses it without a package-version warning.
 - **A newer version is installed:** `install` and `check` print a warning with the installed and tested versions and continue. The APT request specifies the already installed version of that package, so the installer does not request a downgrade to the lock file version.
 
